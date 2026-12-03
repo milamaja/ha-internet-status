@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import socket
 import time
 from dataclasses import dataclass
@@ -15,6 +14,7 @@ import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.hassio import is_hassio
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .checks import (
@@ -72,30 +72,37 @@ class DnsCoordinator(DataUpdateCoordinator[DnsResult]):
 async def async_detect_dns_servers(hass: HomeAssistant) -> list[str]:
     """The DNS servers the network hands out (DHCP), as far as Home Assistant can see them.
 
-    Home Assistant OS and Supervised: the host's network settings from the Supervisor
-    (the core itself resolves through the Supervisor's own DNS, which is not what we
-    want to test). Other installations: the system's resolv.conf.
+    Home Assistant OS and Supervised: the host's network settings, as Home Assistant's
+    own Supervisor integration keeps them (the core itself resolves through the
+    Supervisor's own DNS, which is not what we want to test). Other installations, or
+    when those settings are not known yet: the system's resolv.conf.
     """
-    supervisor, token = os.environ.get("SUPERVISOR"), os.environ.get("SUPERVISOR_TOKEN")
-    if supervisor and token:
+    if is_hassio(hass):
         try:
-            session = async_get_clientsession(hass)
-            async with session.get(
-                f"http://{supervisor}/network/info",
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                resp.raise_for_status()
-                servers = nameservers_from_network_info((await resp.json()).get("data", {}))
+            servers = nameservers_from_network_info(_supervisor_network_info(hass) or {})
+        except Exception as err:  # noqa: BLE001 - not set up yet, or another version
+            _LOGGER.debug("The Supervisor's network settings are not available: %s", err)
+        else:
             if servers:
                 return servers
-        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            _LOGGER.debug("Could not read the network settings from the Supervisor: %s", err)
     try:
         text = await hass.async_add_executor_job(Path("/etc/resolv.conf").read_text)
     except OSError:
         return []
     return nameservers_from_resolv_conf(text)
+
+
+def _supervisor_network_info(hass: HomeAssistant) -> dict | None:
+    """The host's network settings from the Supervisor integration (no request of our own).
+
+    Calling the Supervisor API with Home Assistant's SUPERVISOR_TOKEN ourselves is
+    deprecated (it stops working in Home Assistant 2027.6).
+    """
+    try:
+        from homeassistant.components.hassio import get_network_info  # noqa: PLC0415
+    except ImportError:  # before Home Assistant 2025.x it was only in the coordinator module
+        from homeassistant.components.hassio.coordinator import get_network_info  # noqa: PLC0415
+    return get_network_info(hass)
 
 
 class PublicIpCoordinator(DataUpdateCoordinator[str]):

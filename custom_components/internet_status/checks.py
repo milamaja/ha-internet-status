@@ -136,7 +136,7 @@ def nameservers_from_network_info(info: dict) -> list[str]:
     for iface in sorted(info.get("interfaces", []), key=lambda i: not i.get("primary")):
         for family in ("ipv4", "ipv6"):
             for server in (iface.get(family) or {}).get("nameservers") or []:
-                server = server.split("/")[0]
+                server = str(server).split("/")[0]
                 if server not in servers:
                     servers.append(server)
     return servers
